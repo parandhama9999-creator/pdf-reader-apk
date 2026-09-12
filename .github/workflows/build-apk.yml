@@ -148,21 +148,19 @@ jobs:
           TAG_NAME="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
           RELEASE_TITLE="Debug APK Build #${{ github.run_number }}"
 
+          NOTES_FILE="/tmp/release_notes.md"
+          echo "### Automated Debug APK Build" > "$NOTES_FILE"
+          echo "" >> "$NOTES_FILE"
+          echo "- **Build Type:** Debug APK" >> "$NOTES_FILE"
+          echo "- **Builder:** GitHub Actions" >> "$NOTES_FILE"
+          echo "- **Workflow Run Number:** #${{ github.run_number }}" >> "$NOTES_FILE"
+          echo "- **Workflow Run Attempt:** #${{ github.run_attempt }}" >> "$NOTES_FILE"
+          echo "- **Source Commit:** \`${{ github.sha }}\`" >> "$NOTES_FILE"
+          echo "- **Notice:** This is an automatically generated debug build intended for testing purposes only. It is signed with a temporary debug keystore and is not a Play Store production release." >> "$NOTES_FILE"
+
           echo "Creating GitHub Release with tag: $TAG_NAME"
 
-          gh release create "$TAG_NAME" \
-            "$ASSET_PATH" \
-            --title "$RELEASE_TITLE" \
-            --target "${{ github.sha }}" \
-            --latest \
-            --notes "### Automated Debug APK Build
-
-- **Build Type:** Debug APK
-- **Builder:** GitHub Actions
-- **Workflow Run Number:** #${{ github.run_number }}
-- **Workflow Run Attempt:** #${{ github.run_attempt }}
-- **Source Commit:** \`${{ github.sha }}\`
-- **Notice:** This is an automatically generated debug build intended for testing purposes only. It is signed with a temporary debug keystore and is not a Play Store production release."
+          gh release create "$TAG_NAME" "$ASSET_PATH" --title "$RELEASE_TITLE" --target "${{ github.sha }}" --latest --notes-file "$NOTES_FILE"
 
       - name: Report APK download result
         if: always()
