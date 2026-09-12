@@ -1,0 +1,7 @@
+{
+  "name": "PDF Studio 3D",
+  "description": "PDF reader and editor with PDF to Word and Excel conversion, 3D tactile buttons, and 6 custom themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
