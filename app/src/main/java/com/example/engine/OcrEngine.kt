@@ -23,38 +23,63 @@ import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/** One recognised text line with its position on the page bitmap (pixels). */
+data class OcrLine(val text: String, val left: Int, val top: Int, val bottom: Int) {
+    val height: Int get() = (bottom - top).coerceAtLeast(1)
+    val centerY: Float get() = (top + bottom) / 2f
+}
+
 object OcrEngine {
+
+    /** Runs ML Kit once and always closes the recognizer; null on error. */
+    private suspend fun runRecognizer(bitmap: Bitmap): com.google.mlkit.vision.text.Text? =
+        withContext(Dispatchers.Default) {
+            suspendCancellableCoroutine { continuation ->
+                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                try {
+                    recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                        .addOnSuccessListener { visionText ->
+                            if (continuation.isActive) continuation.resume(visionText)
+                        }
+                        .addOnFailureListener { error ->
+                            error.printStackTrace()
+                            if (continuation.isActive) continuation.resume(null)
+                        }
+                        .addOnCompleteListener { recognizer.close() }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    recognizer.close()
+                    if (continuation.isActive) continuation.resume(null)
+                }
+            }
+        }
 
     /**
      * Runs Google ML Kit Text Recognition on a given Bitmap.
-     * Falls back to empty string on error or no text.
+     * Returns an empty string on error or when no text is found.
      */
-    suspend fun recognizeText(bitmap: Bitmap): String = withContext(Dispatchers.Default) {
-        suspendCancellableCoroutine { continuation ->
-            try {
-                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                val inputImage = InputImage.fromBitmap(bitmap, 0)
+    suspend fun recognizeText(bitmap: Bitmap): String = runRecognizer(bitmap)?.text ?: ""
 
-                recognizer.process(inputImage)
-                    .addOnSuccessListener { visionText ->
-                        val recognized = visionText.text
-                        if (continuation.isActive) {
-                            continuation.resume(recognized)
-                        }
-                    }
-                    .addOnFailureListener { error ->
-                        error.printStackTrace()
-                        if (continuation.isActive) {
-                            // If ML Kit fails or model not ready, return empty string so caller can fallback
-                            continuation.resume("")
-                        }
-                    }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                if (continuation.isActive) {
-                    continuation.resume("")
-                }
-            }
+    /** Recognised lines with positions, top to bottom (used to rebuild paragraphs and tables). */
+    suspend fun recognizeLines(bitmap: Bitmap): List<OcrLine> {
+        val text = runRecognizer(bitmap) ?: return emptyList()
+        return text.textBlocks.flatMap { it.lines }.mapNotNull { line ->
+            val box = line.boundingBox ?: return@mapNotNull null
+            val t = line.text.trim()
+            if (t.isEmpty()) null else OcrLine(t, box.left, box.top, box.bottom)
+        }.sortedWith(compareBy({ it.top }, { it.left }))
+    }
+
+    /** Renders every page of a PDF and recognises its lines (one list per page). */
+    suspend fun extractLinesFromPdf(
+        pdfPath: String,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): List<List<OcrLine>> = withContext(Dispatchers.IO) {
+        val totalPages = PdfRendererEngine.getPageCount(pdfPath)
+        (0 until totalPages).map { pageIdx ->
+            onProgress(pageIdx.toFloat() / totalPages, "Reading text on page ${pageIdx + 1} of $totalPages...")
+            val bmp = PdfRendererEngine.renderPage(pdfPath, pageIdx, renderScale = 2.2f)
+            if (bmp == null) emptyList() else recognizeLines(bmp).also { bmp.recycle() }
         }
     }
 

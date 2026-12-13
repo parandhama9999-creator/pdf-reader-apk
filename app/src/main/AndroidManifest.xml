@@ -16,10 +16,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
 
-        <!-- Google AdMob Sample App ID for testing -->
+        <!-- AdMob app ID from .env (ADMOB_APP_ID); .env.example holds Google's sample ID -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-3940256099942544~3347511713" />
+            android:value="${ADMOB_APP_ID}" />
 
         <!-- Disable Firebase Analytics default collection when google-services.json is absent -->
         <meta-data

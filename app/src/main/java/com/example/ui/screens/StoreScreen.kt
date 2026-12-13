@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.ads.AdMobManager
 import com.example.billing.AppProductItem
 import com.example.billing.BillingManager
@@ -520,7 +522,7 @@ fun StoreScreen(
                                         color = Color.White
                                     )
                                     Text(
-                                        text = "Watch a 15s sponsored ad for +5 Free OCR Credits",
+                                        text = "Watch a short sponsored video for +5 free Photo to Text credits",
                                         fontSize = 11.sp,
                                         color = Color(0xFFA7F3D0)
                                     )
@@ -542,6 +544,9 @@ fun StoreScreen(
                                         },
                                         onAdDismissed = {
                                             isWatchingRewarded = false
+                                        },
+                                        onUnavailable = {
+                                            Toast.makeText(context, "No ad available right now. Please try again shortly.", Toast.LENGTH_SHORT).show()
                                         }
                                     )
                                 }
@@ -633,13 +638,13 @@ fun StoreScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    // Only list differences the app really enforces (ads and Photo to Text credits).
                     val features = listOf(
-                        Triple("AdMob Banner & Interstitial Ads", "Shows Ads", "Zero Ads"),
-                        Triple("PDF to Word (.docx) Conversion", "Standard 3 Pgs", "Unlimited High-Res"),
-                        Triple("PDF to Excel (.xlsx) Spreadsheet", "Basic Tables", "Unlimited All Sheets"),
-                        Triple("Photo & PDF OCR to Text", "Credit-Limited", "Unlimited OCR"),
-                        Triple("Tactile 3D Visual Themes", "Selected Themes", "All 6 Themes VIP"),
-                        Triple("Custom Watermark Removal", "Includes Watermark", "Clean Pure Export")
+                        Triple("Banner ads", "Shown", "No ads"),
+                        Triple("Photo to Text scans", "1 credit each", "Unlimited"),
+                        Triple("PDF reader, editor & annotations", "Included", "Included"),
+                        Triple("PDF to Word / Excel / Text", "Included", "Included"),
+                        Triple("All 6 visual themes", "Included", "Included")
                     )
 
                     for ((feat, freeVal, proVal) in features) {
@@ -699,9 +704,9 @@ fun StoreScreen(
                             .height(44.dp)
                     )
 
-                    if (isPro || isAdFree) {
+                    if (BuildConfig.DEBUG && (isPro || isAdFree)) {
                         Tactile3DButton(
-                            text = "Reset to Free",
+                            text = "Reset to Free (debug)",
                             onClick = { viewModel.billingManager.resetToFreeTier() },
                             elevationDepth = 3.dp,
                             modifier = Modifier

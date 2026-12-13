@@ -8,7 +8,7 @@ import java.io.File
 
 object DocumentContentExtractor {
 
-    fun extractWordModel(doc: PdfDocumentItem): WordDocumentModel {
+    private fun sampleWordModel(doc: PdfDocumentItem): WordDocumentModel? {
         return when (doc.id) {
             "sample_financial" -> WordDocumentModel(
                 title = "AURORA HOLDINGS CORP. - FINANCIAL REPORT",
@@ -97,7 +97,7 @@ object DocumentContentExtractor {
                 sections = listOf(
                     DocSection.Header(1, "INVOICE DETAILS & RECIPIENT"),
                     DocSection.Paragraph("Billed To: Quantum Dynamics Laboratories, 100 Innovation Parkway, Cambridge MA"),
-                    DocSection.Paragraph("Billed From: CloudMatrix Solutions Global, 742 Evergreen Suite 400, Seattle WA"),
+                    DocSection.Paragraph("Billed From: CloudMatrix Solutions Global, 400 Sample Avenue, Suite 12, Seattle WA"),
                     DocSection.Header(2, "Itemized Bill of Services"),
                     DocSection.Table(
                         headers = listOf("Line Item Description", "Hours / Qty", "Unit Rate", "Total Amount"),
@@ -110,39 +110,15 @@ object DocumentContentExtractor {
                         )
                     ),
                     DocSection.Callout("Payment Summary", "Subtotal: $25,460.00 | Tax (6.5%): $1,654.90 | Balance Due: $27,114.90"),
-                    DocSection.Paragraph("Bank Wire ABA: 121000358 | Beneficiary Account: 804-99120-44")
+                    DocSection.Paragraph("Bank Wire ABA: 000000000 (sample) | Beneficiary Account: 000-00000-00 (sample)")
                 )
             )
 
-            else -> {
-                // For custom imported user files
-                val cleanTitle = File(doc.filePath).nameWithoutExtension.replace("_", " ")
-                WordDocumentModel(
-                    title = cleanTitle.uppercase(),
-                    subtitle = "Converted from PDF | Total Pages: ${doc.pageCount} | Size: ${doc.fileSizeFormatted}",
-                    sections = listOf(
-                        DocSection.Header(1, "Document Transcription & Extracted Content"),
-                        DocSection.Paragraph(
-                            "This document was parsed and converted by PDF Studio 3D from source file: ${doc.title}."
-                        ),
-                        DocSection.Callout("Conversion Info", "High-fidelity conversion preserves layout, headings, and data tables into standard editable Office OpenXML (.docx)."),
-                        DocSection.Header(2, "Extracted Sections"),
-                        DocSection.Paragraph("Section 1.0: All content and structured paragraphs have been formatted into editable text blocks with typography styling."),
-                        DocSection.BulletList(
-                            listOf(
-                                "Original file size: ${doc.fileSizeFormatted}",
-                                "Page count: ${doc.pageCount} pages",
-                                "Target format: Microsoft Word (.docx)",
-                                "Extracted date: ${doc.lastModifiedDate}"
-                            )
-                        )
-                    )
-                )
-            }
+            else -> null
         }
     }
 
-    fun extractExcelTable(doc: PdfDocumentItem): ExcelTable {
+    private fun sampleExcelTable(doc: PdfDocumentItem): ExcelTable? {
         return when (doc.id) {
             "sample_financial" -> ExcelTable(
                 title = "Consolidated Earnings & Financials",
@@ -193,22 +169,104 @@ object DocumentContentExtractor {
                 summaryValues = listOf("Total Estimated Weekly", "--", "--", "$ 27,200.00")
             )
 
-            else -> {
-                val cleanTitle = File(doc.filePath).nameWithoutExtension.replace("_", " ")
-                ExcelTable(
-                    title = "$cleanTitle Data Sheet",
-                    headers = listOf("Index", "Item Identifier", "Category", "Quantity", "Amount ($)"),
-                    rows = listOf(
-                        listOf("1", "DOC-SEC-01", "Primary Section", "1", "1250.00"),
-                        listOf("2", "DOC-SEC-02", "Secondary Analysis", "2", "3400.00"),
-                        listOf("3", "DOC-SEC-03", "Operational Metric", "5", "890.00"),
-                        listOf("4", "DOC-SEC-04", "Data Integration", "1", "2150.00"),
-                        listOf("5", "DOC-SEC-05", "Summary Ledger", "10", "4300.00")
-                    ),
-                    summaryLabel = "Calculated Total",
-                    summaryValues = listOf("Total Summary", "--", "--", "19", "11990.00")
-                )
+            else -> null
+        }
+    }
+
+    // ---- Real conversion of user PDFs: text is recognised on the device (ML Kit) ----
+
+    private val pageCache = mutableMapOf<String, List<List<OcrLine>>>()
+
+    private fun cacheKey(doc: PdfDocumentItem): String {
+        val f = File(doc.filePath)
+        return "${f.absolutePath}:${f.length()}:${f.lastModified()}"
+    }
+
+    private suspend fun pages(doc: PdfDocumentItem, onProgress: (Float, String) -> Unit): List<List<OcrLine>> {
+        val key = cacheKey(doc)
+        synchronized(pageCache) { pageCache[key] }?.let { return it }
+        val result = OcrEngine.extractLinesFromPdf(doc.filePath, onProgress)
+        synchronized(pageCache) { pageCache[key] = result }
+        return result
+    }
+
+    /** Placeholder shown by the viewers while the text of a user PDF is still being read. */
+    fun loadingWordModel(doc: PdfDocumentItem) = sampleWordModel(doc) ?: wordFromPages(doc, cachedPages(doc))
+        ?: WordDocumentModel(doc.title, "Reading text from ${doc.pageCount} page(s)...", emptyList())
+
+    fun loadingExcelTable(doc: PdfDocumentItem) = sampleExcelTable(doc) ?: cachedPages(doc)?.let { tableFromPages(doc, it) }
+        ?: ExcelTable("${doc.title} (reading text...)", listOf("Page", "Column 1"), emptyList())
+
+    private fun cachedPages(doc: PdfDocumentItem) = synchronized(pageCache) { pageCache[cacheKey(doc)] }
+
+    suspend fun extractWordModel(
+        doc: PdfDocumentItem,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): WordDocumentModel = sampleWordModel(doc) ?: wordFromPages(doc, pages(doc, onProgress))!!
+
+    suspend fun extractExcelTable(
+        doc: PdfDocumentItem,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): ExcelTable = sampleExcelTable(doc) ?: tableFromPages(doc, pages(doc, onProgress))
+
+    private fun wordFromPages(doc: PdfDocumentItem, pages: List<List<OcrLine>>?): WordDocumentModel? {
+        if (pages == null) return null
+        val sections = mutableListOf<DocSection>()
+        pages.forEachIndexed { idx, lines ->
+            if (pages.size > 1) sections += DocSection.Header(2, "Page ${idx + 1}")
+            val paragraphs = paragraphs(lines)
+            if (paragraphs.isEmpty()) {
+                sections += DocSection.Paragraph("[No text found on this page]")
+            } else {
+                paragraphs.forEach { sections += DocSection.Paragraph(it) }
             }
         }
+        return WordDocumentModel(
+            title = doc.title,
+            subtitle = "Converted from PDF | ${pages.size} page(s) | text recognised on this device",
+            sections = sections
+        )
+    }
+
+    /** Consecutive lines belong to one paragraph unless the vertical gap is large. */
+    private fun paragraphs(lines: List<OcrLine>): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var prev: OcrLine? = null
+        for (line in lines) {
+            val p = prev
+            if (p != null && line.top - p.bottom > 0.9f * p.height) {
+                out += cur.toString(); cur.clear()
+            }
+            if (cur.isNotEmpty()) cur.append(' ')
+            cur.append(line.text)
+            prev = line
+        }
+        if (cur.isNotEmpty()) out += cur.toString()
+        return out
+    }
+
+    /** Lines whose vertical centres line up form one table row; cells are ordered left to right. */
+    private fun tableFromPages(doc: PdfDocumentItem, pages: List<List<OcrLine>>): ExcelTable {
+        val rows = mutableListOf<List<String>>()
+        pages.forEachIndexed { idx, lines ->
+            val pageRows = mutableListOf<MutableList<OcrLine>>()
+            for (line in lines.sortedBy { it.centerY }) {
+                val row = pageRows.lastOrNull()
+                val ref = row?.first()
+                if (row != null && ref != null && kotlin.math.abs(line.centerY - ref.centerY) < 0.5f * ref.height) {
+                    row += line
+                } else {
+                    pageRows += mutableListOf(line)
+                }
+            }
+            pageRows.forEach { r -> rows += listOf("${idx + 1}") + r.sortedBy { it.left }.map { it.text } }
+        }
+        val cols = (rows.maxOfOrNull { it.size } ?: 2).coerceAtLeast(2)
+        return ExcelTable(
+            title = doc.title,
+            headers = listOf("Page") + (1 until cols).map { "Column $it" },
+            rows = rows.map { r -> r + List(cols - r.size) { "" } }
+        )
     }
 }

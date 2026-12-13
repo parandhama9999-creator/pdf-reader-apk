@@ -97,7 +97,7 @@ fun PhotoToTextScreen(
     var showOutOfCreditsDialog by remember { mutableStateOf(false) }
 
     val checkCreditAndExecute: (() -> Unit) -> Unit = { action ->
-        if (viewModel.billingManager.useOcrCredit()) {
+        if (viewModel.billingManager.hasOcrCredit()) {   // spent in processPhotoToText once text is found
             action()
         } else {
             showOutOfCreditsDialog = true
@@ -248,7 +248,10 @@ fun PhotoToTextScreen(
                                         onRewardEarned = { amount, _ ->
                                             viewModel.billingManager.addCredits(amount)
                                         },
-                                        onAdDismissed = {}
+                                        onAdDismissed = {},
+                                        onUnavailable = {
+                                            Toast.makeText(context, "No ad available right now. Please try again shortly.", Toast.LENGTH_SHORT).show()
+                                        }
                                     )
                                 }
                             },

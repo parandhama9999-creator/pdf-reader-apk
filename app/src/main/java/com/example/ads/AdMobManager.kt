@@ -3,6 +3,7 @@ package com.example.ads
 import android.app.Activity
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -24,6 +25,18 @@ object AdMobManager {
     const val TEST_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
     const val TEST_INTERSTITIAL_AD_UNIT_ID = "ca-app-pub-3940256099942544/1033173712"
     const val TEST_REWARDED_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
+
+    /** Credits granted for one fully watched rewarded video (matches the "+5" shown in the UI). */
+    const val REWARD_CREDITS = 5
+
+    // Debug builds always use Google's test units (clicking live ads in testing breaks AdMob policy).
+    // Release builds use the IDs from .env (ADMOB_*), see .env.example.
+    val bannerAdUnitId: String
+        get() = if (BuildConfig.DEBUG) TEST_BANNER_AD_UNIT_ID else BuildConfig.ADMOB_BANNER_ID
+    private val interstitialAdUnitId: String
+        get() = if (BuildConfig.DEBUG) TEST_INTERSTITIAL_AD_UNIT_ID else BuildConfig.ADMOB_INTERSTITIAL_ID
+    private val rewardedAdUnitId: String
+        get() = if (BuildConfig.DEBUG) TEST_REWARDED_AD_UNIT_ID else BuildConfig.ADMOB_REWARDED_ID
 
     private var isInitialized = false
 
@@ -71,7 +84,7 @@ object AdMobManager {
 
         InterstitialAd.load(
             context,
-            TEST_INTERSTITIAL_AD_UNIT_ID,
+            interstitialAdUnitId,
             adRequest,
             object : InterstitialAdLoadCallback() {
                 override fun onAdLoaded(ad: InterstitialAd) {
@@ -143,7 +156,7 @@ object AdMobManager {
 
         RewardedAd.load(
             context,
-            TEST_REWARDED_AD_UNIT_ID,
+            rewardedAdUnitId,
             adRequest,
             object : RewardedAdLoadCallback() {
                 override fun onAdLoaded(ad: RewardedAd) {
@@ -164,17 +177,17 @@ object AdMobManager {
     }
 
     /**
-     * Shows a rewarded ad. Awards reward credits upon completion.
+     * Shows a rewarded ad. Credits are granted only when the user has watched the ad to the end
+     * (AdMob's reward callback); a missing or failed ad grants nothing and calls [onUnavailable].
      */
     fun showRewarded(
         activity: Activity,
         onRewardEarned: (rewardAmount: Int, rewardType: String) -> Unit,
-        onAdDismissed: () -> Unit
+        onAdDismissed: () -> Unit,
+        onUnavailable: () -> Unit = {}
     ) {
         val ad = rewardedAd
         if (ad != null) {
-            var rewardGranted = false
-
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdDismissedFullScreenContent() {
                     Log.d(TAG, "Rewarded ad dismissed.")
@@ -189,8 +202,8 @@ object AdMobManager {
                     rewardedAd = null
                     _isRewardedReady.value = false
                     loadRewarded(activity.applicationContext)
-                    // If ad fails in emulator/offline, give reward as developer simulation
-                    onRewardEarned(5, "OCR Credits")
+                    _lastAdEvent.value = "The ad could not be shown. Please try again."
+                    onUnavailable()
                     onAdDismissed()
                 }
 
@@ -200,19 +213,16 @@ object AdMobManager {
             }
 
             ad.show(activity) { rewardItem ->
-                rewardGranted = true
-                val amount = if (rewardItem.amount > 0) rewardItem.amount else 5
                 val type = rewardItem.type.ifEmpty { "OCR Credits" }
-                Log.d(TAG, "User earned reward: $amount $type")
-                _lastAdEvent.value = "Earned $amount $type from Rewarded Ad!"
-                onRewardEarned(amount, type)
+                Log.d(TAG, "User earned reward: $REWARD_CREDITS $type")
+                _lastAdEvent.value = "Earned $REWARD_CREDITS credits from a rewarded ad!"
+                onRewardEarned(REWARD_CREDITS, type)
             }
         } else {
-            // Simulated fallback if ad not loaded (e.g. offline/testing environment)
-            Log.d(TAG, "Rewarded ad not cached yet, granting simulated test reward.")
+            Log.d(TAG, "Rewarded ad not loaded yet; no reward granted.")
             loadRewarded(activity.applicationContext)
-            _lastAdEvent.value = "Rewarded Ad completed (Test Simulation)"
-            onRewardEarned(5, "OCR Credits")
+            _lastAdEvent.value = "No ad is available right now. Please try again shortly."
+            onUnavailable()
             onAdDismissed()
         }
     }

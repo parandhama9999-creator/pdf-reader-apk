@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.example.BuildConfig
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -67,7 +68,8 @@ class BillingManager(
         private const val KEY_IS_AD_FREE = "key_is_ad_free"
         private const val KEY_ACTIVE_PLAN = "key_active_plan"
         private const val KEY_OCR_CREDITS = "key_ocr_credits"
-        private const val KEY_PURCHASE_HISTORY = "key_purchase_history"
+        private const val KEY_SANDBOX = "key_sandbox_purchase"
+
 
         // Subscription Product IDs
         const val SUB_PRO_MONTHLY = "pdf_studio_pro_monthly"
@@ -80,6 +82,8 @@ class BillingManager(
         // In-App Product IDs (Consumable)
         const val CONSUMABLE_OCR_50 = "ocr_credits_50"
         const val CONSUMABLE_OCR_200 = "ocr_credits_200"
+
+        private val PRO_PRODUCTS = setOf(SUB_PRO_YEARLY, SUB_PRO_MONTHLY, INAPP_LIFETIME_PRO)
     }
 
     private val prefs: SharedPreferences =
@@ -122,25 +126,25 @@ class BillingManager(
             AppProductItem(
                 productId = SUB_PRO_YEARLY,
                 title = "VIP Pro Annual",
-                description = "Full VIP access to all 3D features, unlimited OCR, conversions & themes.",
+                description = "No ads and unlimited Photo to Text scans. Renews every year until cancelled in Google Play.",
                 formattedPrice = "$29.99 / year",
                 isSubscription = true,
-                billingPeriod = "1 Year (7-day free trial)",
-                badge = "BEST VALUE • SAVE 50%"
+                billingPeriod = "Billed yearly",
+                badge = "BEST VALUE"
             ),
             AppProductItem(
                 productId = SUB_PRO_MONTHLY,
                 title = "Pro Monthly",
-                description = "Unlimited PDF editing, conversion to Word/Excel & zero ads.",
+                description = "No ads and unlimited Photo to Text scans. Renews every month until cancelled in Google Play.",
                 formattedPrice = "$4.99 / month",
                 isSubscription = true,
-                billingPeriod = "1 Month (3-day free trial)",
+                billingPeriod = "Billed monthly",
                 badge = "POPULAR"
             ),
             AppProductItem(
                 productId = INAPP_LIFETIME_PRO,
                 title = "Lifetime VIP License",
-                description = "One-time payment forever. All future updates and features included.",
+                description = "One-time payment: no ads and unlimited Photo to Text scans on this Google account.",
                 formattedPrice = "$49.99",
                 isSubscription = false,
                 badge = "LIFETIME"
@@ -148,7 +152,7 @@ class BillingManager(
             AppProductItem(
                 productId = INAPP_REMOVE_ADS,
                 title = "Remove Ads Forever",
-                description = "Permanent ad-free reading, editing and converting experience.",
+                description = "One-time payment that removes all ads on this Google account.",
                 formattedPrice = "$1.99",
                 isSubscription = false,
                 badge = "ESSENTIAL"
@@ -156,7 +160,7 @@ class BillingManager(
             AppProductItem(
                 productId = CONSUMABLE_OCR_50,
                 title = "50 OCR Conversion Credits",
-                description = "Extract text from 50 document photos or scanned PDF pages.",
+                description = "50 Photo to Text scans. Credits never expire.",
                 formattedPrice = "$2.99",
                 isSubscription = false,
                 badge = "50 CREDITS"
@@ -164,7 +168,7 @@ class BillingManager(
             AppProductItem(
                 productId = CONSUMABLE_OCR_200,
                 title = "200 OCR Mega Pack",
-                description = "Extract text from 200 document photos or scanned PDF pages.",
+                description = "200 Photo to Text scans. Credits never expire.",
                 formattedPrice = "$7.99",
                 isSubscription = false,
                 badge = "MEGA PACK"
@@ -190,7 +194,7 @@ class BillingManager(
                         Log.d(TAG, "BillingClient connected successfully.")
                         _isBillingReady.value = true
                         queryAvailableProducts()
-                        restorePurchases()
+                        restorePurchases(silent = true)
                     } else {
                         Log.w(TAG, "Billing setup finished with code: ${billingResult.responseCode}")
                         _isBillingReady.value = false
@@ -266,12 +270,17 @@ class BillingManager(
                         val updated = _availableProducts.value.map { item ->
                             val liveDetails = fetchedDetails[item.productId]
                             if (liveDetails != null) {
+                                // Subscriptions: the last phase is the recurring price; a first
+                                // phase costing 0 is a free trial configured in Play Console.
+                                val phases = liveDetails.subscriptionOfferDetails?.firstOrNull()
+                                    ?.pricingPhases?.pricingPhaseList.orEmpty()
                                 val price = liveDetails.oneTimePurchaseOfferDetails?.formattedPrice
-                                    ?: liveDetails.subscriptionOfferDetails?.firstOrNull()
-                                        ?.pricingPhases?.pricingPhaseList?.firstOrNull()?.formattedPrice
+                                    ?: phases.lastOrNull()?.formattedPrice
                                     ?: item.formattedPrice
+                                val hasTrial = phases.size > 1 && phases.first().priceAmountMicros == 0L
                                 item.copy(
                                     formattedPrice = price,
+                                    billingPeriod = if (hasTrial) "Free trial, then ${item.billingPeriod.lowercase()}" else item.billingPeriod,
                                     productDetails = liveDetails
                                 )
                             } else {
@@ -286,7 +295,9 @@ class BillingManager(
     }
 
     /**
-     * Launch Google Play Billing purchase flow or Sandbox fallback if unavailable.
+     * Launch the Google Play purchase flow. Nothing is granted here: privileges are applied only
+     * when Google Play reports a completed purchase in [onPurchasesUpdated]. Debug builds fall back
+     * to a local sandbox so the store screen can be tested on emulators without Play products.
      */
     fun launchPurchase(activity: Activity, item: AppProductItem) {
         val client = billingClient
@@ -294,7 +305,11 @@ class BillingManager(
 
         if (client != null && client.isReady && details != null) {
             val productDetailsParams = if (item.isSubscription) {
-                val offerToken = details.subscriptionOfferDetails?.firstOrNull()?.offerToken ?: ""
+                val offerToken = details.subscriptionOfferDetails?.firstOrNull()?.offerToken
+                if (offerToken == null) {
+                    _billingStatusMessage.value = "This subscription is not available right now. Please try again later."
+                    return
+                }
                 BillingFlowParams.ProductDetailsParams.newBuilder()
                     .setProductDetails(details)
                     .setOfferToken(offerToken)
@@ -311,25 +326,50 @@ class BillingManager(
 
             val result = client.launchBillingFlow(activity, flowParams)
             if (result.responseCode != BillingClient.BillingResponseCode.OK) {
-                Log.w(TAG, "Billing flow failed: ${result.debugMessage}. Falling back to sandbox simulator.")
-                simulatePurchase(item)
+                Log.w(TAG, "Billing flow failed: ${result.responseCode} ${result.debugMessage}")
+                _billingStatusMessage.value = "Could not open Google Play checkout. Please try again."
             }
-        } else {
-            // Offline / Developer Sandbox purchase execution
+        } else if (BuildConfig.DEBUG) {
             simulatePurchase(item)
+        } else {
+            _billingStatusMessage.value = "Google Play Store is not available right now. Check your connection and try again."
+            if (client != null && !client.isReady) reconnect()
+        }
+    }
+
+    private fun reconnect() {
+        val client = billingClient ?: return
+        try {
+            client.startConnection(object : BillingClientStateListener {
+                override fun onBillingSetupFinished(billingResult: BillingResult) {
+                    if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                        _isBillingReady.value = true
+                        queryAvailableProducts()
+                        restorePurchases(silent = true)
+                    }
+                }
+
+                override fun onBillingServiceDisconnected() {
+                    _isBillingReady.value = false
+                }
+            })
+        } catch (e: Exception) {
+            Log.e(TAG, "Billing reconnect failed", e)
         }
     }
 
     /**
-     * Sandbox simulator for direct testing and emulator environments.
+     * Local sandbox purchase for debug builds only (emulators without Play products).
+     * Release builds never grant anything without a Google Play purchase.
      */
     fun simulatePurchase(item: AppProductItem) {
+        if (!BuildConfig.DEBUG) return
         coroutineScope.launch(Dispatchers.Main) {
             val dateStr = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US).format(Date())
-            val fakeOrderId = "GPA." + (1000..9999).random() + "-" + (1000..9999).random() + "-" + (1000..9999).random()
-
-            applyProductPrivileges(item.productId, item.title, fakeOrderId, dateStr)
-            _billingStatusMessage.value = "Successfully purchased ${item.title}!"
+            val testOrderId = "TEST-" + System.currentTimeMillis()
+            prefs.edit().putBoolean(KEY_SANDBOX, true).apply()
+            applyProductPrivileges(item.productId, item.title, testOrderId, dateStr)
+            _billingStatusMessage.value = "[Debug sandbox] ${item.title} unlocked for testing."
         }
     }
 
@@ -340,64 +380,70 @@ class BillingManager(
         dateFormatted: String
     ) {
         when (productId) {
-            SUB_PRO_YEARLY -> {
+            SUB_PRO_YEARLY, SUB_PRO_MONTHLY, INAPP_LIFETIME_PRO -> {
+                val plan = planName(productId)
                 _isPro.value = true
                 _isAdFree.value = true
-                _activePlan.value = "VIP Pro Annual"
+                _activePlan.value = plan
                 prefs.edit()
                     .putBoolean(KEY_IS_PRO, true)
                     .putBoolean(KEY_IS_AD_FREE, true)
-                    .putString(KEY_ACTIVE_PLAN, "VIP Pro Annual")
-                    .apply()
-            }
-            SUB_PRO_MONTHLY -> {
-                _isPro.value = true
-                _isAdFree.value = true
-                _activePlan.value = "Pro Monthly"
-                prefs.edit()
-                    .putBoolean(KEY_IS_PRO, true)
-                    .putBoolean(KEY_IS_AD_FREE, true)
-                    .putString(KEY_ACTIVE_PLAN, "Pro Monthly")
-                    .apply()
-            }
-            INAPP_LIFETIME_PRO -> {
-                _isPro.value = true
-                _isAdFree.value = true
-                _activePlan.value = "Lifetime VIP"
-                prefs.edit()
-                    .putBoolean(KEY_IS_PRO, true)
-                    .putBoolean(KEY_IS_AD_FREE, true)
-                    .putString(KEY_ACTIVE_PLAN, "Lifetime VIP")
+                    .putString(KEY_ACTIVE_PLAN, plan)
                     .apply()
             }
             INAPP_REMOVE_ADS -> {
                 _isAdFree.value = true
                 if (!_isPro.value) {
-                    _activePlan.value = "Ad-Free License"
+                    _activePlan.value = planName(INAPP_REMOVE_ADS)
                 }
                 prefs.edit()
                     .putBoolean(KEY_IS_AD_FREE, true)
-                    .putString(KEY_ACTIVE_PLAN, if (_isPro.value) _activePlan.value else "Ad-Free License")
+                    .putString(KEY_ACTIVE_PLAN, _activePlan.value)
                     .apply()
             }
-            CONSUMABLE_OCR_50 -> {
-                addCredits(50)
-            }
-            CONSUMABLE_OCR_200 -> {
-                addCredits(200)
-            }
+            CONSUMABLE_OCR_50 -> addCredits(50)
+            CONSUMABLE_OCR_200 -> addCredits(200)
         }
 
-        val record = PurchaseRecord(
-            orderId = orderId,
-            productId = productId,
-            productName = productName,
-            purchaseTimeFormatted = dateFormatted,
-            isAcknowledged = true
-        )
-        val currentHistory = _purchaseHistory.value.toMutableList()
-        currentHistory.add(0, record)
-        _purchaseHistory.value = currentHistory
+        // One history row per order (restores re-deliver the same purchases)
+        if (_purchaseHistory.value.none { it.orderId == orderId && it.productId == productId }) {
+            val record = PurchaseRecord(
+                orderId = orderId,
+                productId = productId,
+                productName = productName,
+                purchaseTimeFormatted = dateFormatted,
+                isAcknowledged = true
+            )
+            _purchaseHistory.value = listOf(record) + _purchaseHistory.value
+        }
+    }
+
+    private fun planName(productId: String): String = when (productId) {
+        INAPP_LIFETIME_PRO -> "Lifetime VIP"
+        SUB_PRO_YEARLY -> "VIP Pro Annual"
+        SUB_PRO_MONTHLY -> "Pro Monthly"
+        INAPP_REMOVE_ADS -> "Ad-Free License"
+        else -> "Free Tier"
+    }
+
+    /**
+     * Makes the stored entitlements match what Google Play says the user owns right now, so an
+     * expired or refunded subscription / purchase is taken away again.
+     */
+    private fun syncEntitlements(owned: Set<String>) {
+        if (BuildConfig.DEBUG && prefs.getBoolean(KEY_SANDBOX, false)) return // keep debug sandbox unlocks
+        val pro = owned.any { it in PRO_PRODUCTS }
+        val adFree = pro || INAPP_REMOVE_ADS in owned
+        val plan = listOf(INAPP_LIFETIME_PRO, SUB_PRO_YEARLY, SUB_PRO_MONTHLY, INAPP_REMOVE_ADS)
+            .firstOrNull { it in owned }?.let { planName(it) } ?: "Free Tier"
+        _isPro.value = pro
+        _isAdFree.value = adFree
+        _activePlan.value = plan
+        prefs.edit()
+            .putBoolean(KEY_IS_PRO, pro)
+            .putBoolean(KEY_IS_AD_FREE, adFree)
+            .putString(KEY_ACTIVE_PLAN, plan)
+            .apply()
     }
 
     override fun onPurchasesUpdated(billingResult: BillingResult, purchases: List<Purchase>?) {
@@ -407,66 +453,70 @@ class BillingManager(
             }
         } else if (billingResult.responseCode == BillingClient.BillingResponseCode.USER_CANCELED) {
             _billingStatusMessage.value = "Purchase cancelled."
+        } else if (billingResult.responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED) {
+            _billingStatusMessage.value = "You already own this item. Restoring it now."
+            restorePurchases()
         } else {
             _billingStatusMessage.value = "Billing error: ${billingResult.debugMessage}"
         }
     }
 
     private fun handlePurchase(purchase: Purchase) {
+        if (purchase.purchaseState == Purchase.PurchaseState.PENDING) {
+            _billingStatusMessage.value = "Payment is pending. Your purchase unlocks as soon as Google Play confirms it."
+            return
+        }
         if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) return
 
         val client = billingClient ?: return
         val dateStr = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US).format(Date(purchase.purchaseTime))
+        val orderId = purchase.orderId ?: purchase.purchaseToken.take(16)
 
         for (product in purchase.products) {
             val matchingItem = _availableProducts.value.find { it.productId == product }
             val name = matchingItem?.title ?: product
 
             if (product == CONSUMABLE_OCR_50 || product == CONSUMABLE_OCR_200) {
-                // Consume consumable product so user can buy again
+                // Consume consumable product so user can buy again; credit only once consumed
                 val consumeParams = ConsumeParams.newBuilder()
                     .setPurchaseToken(purchase.purchaseToken)
                     .build()
 
                 client.consumeAsync(consumeParams) { result, _ ->
                     if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                        applyProductPrivileges(product, name, purchase.orderId ?: "GPA.LIVE", dateStr)
+                        repeat(purchase.quantity.coerceAtLeast(1)) {
+                            applyProductPrivileges(product, name, orderId, dateStr)
+                        }
+                    }
+                }
+            } else if (!purchase.isAcknowledged) {
+                // Acknowledge non-consumable / subscription (Play refunds unacknowledged purchases)
+                val ackParams = AcknowledgePurchaseParams.newBuilder()
+                    .setPurchaseToken(purchase.purchaseToken)
+                    .build()
+
+                client.acknowledgePurchase(ackParams) { result ->
+                    if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                        applyProductPrivileges(product, name, orderId, dateStr)
                     }
                 }
             } else {
-                // Acknowledge non-consumable / subscription
-                if (!purchase.isAcknowledged) {
-                    val ackParams = AcknowledgePurchaseParams.newBuilder()
-                        .setPurchaseToken(purchase.purchaseToken)
-                        .build()
-
-                    client.acknowledgePurchase(ackParams) { result ->
-                        if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                            applyProductPrivileges(product, name, purchase.orderId ?: "GPA.LIVE", dateStr)
-                        }
-                    }
-                } else {
-                    applyProductPrivileges(product, name, purchase.orderId ?: "GPA.LIVE", dateStr)
-                }
+                applyProductPrivileges(product, name, orderId, dateStr)
             }
         }
     }
 
     /**
-     * Restore purchases from Google Play Store.
+     * Restore purchases from Google Play and drop entitlements that are no longer owned.
+     * [silent] is used for the automatic check at start-up, which should not show a message.
      */
-    fun restorePurchases() {
+    fun restorePurchases(silent: Boolean = false) {
         val client = billingClient
         if (client == null || !client.isReady) {
-            // If offline, check if previously stored pro state
-            if (prefs.getBoolean(KEY_IS_PRO, false)) {
-                _isPro.value = true
-                _isAdFree.value = true
-                _activePlan.value = prefs.getString(KEY_ACTIVE_PLAN, "Restored VIP") ?: "Restored VIP"
-                _billingStatusMessage.value = "Restored previous purchases successfully!"
-            } else {
-                _billingStatusMessage.value = "No existing purchases found to restore."
+            if (!silent) {
+                _billingStatusMessage.value = "Google Play is not connected. Please check your connection and try again."
             }
+            if (client != null) reconnect()
             return
         }
 
@@ -478,12 +528,14 @@ class BillingManager(
                 .setProductType(BillingClient.ProductType.SUBS)
                 .build()
 
-            var restoredCount = 0
-
             client.queryPurchasesAsync(subsParams) { result, purchases ->
-                if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                val subsOk = result.responseCode == BillingClient.BillingResponseCode.OK
+                val owned = mutableSetOf<String>()
+                var restoredCount = 0
+                if (subsOk) {
                     for (purchase in purchases) {
                         if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
+                            owned += purchase.products
                             handlePurchase(purchase)
                             restoredCount++
                         }
@@ -491,26 +543,34 @@ class BillingManager(
                 }
 
                 client.queryPurchasesAsync(inAppParams) { inAppResult, inAppPurchases ->
-                    if (inAppResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                    val inAppOk = inAppResult.responseCode == BillingClient.BillingResponseCode.OK
+                    if (inAppOk) {
                         for (purchase in inAppPurchases) {
                             if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
+                                owned += purchase.products
                                 handlePurchase(purchase)
                                 restoredCount++
                             }
                         }
                     }
 
-                    _billingStatusMessage.value = if (restoredCount > 0) {
-                        "Restored $restoredCount purchase(s) successfully!"
-                    } else if (_isPro.value || _isAdFree.value) {
-                        "All active purchases are up to date."
-                    } else {
-                        "No previous purchases found."
+                    // Only revoke when Google Play answered both queries
+                    if (subsOk && inAppOk) syncEntitlements(owned)
+
+                    if (!silent) {
+                        _billingStatusMessage.value = when {
+                            !subsOk || !inAppOk -> "Could not reach Google Play. Please try again."
+                            restoredCount > 0 -> "Restored $restoredCount purchase(s) successfully!"
+                            else -> "No previous purchases found on this Google account."
+                        }
                     }
                 }
             }
         }
     }
+
+    /** True when the user may run one more Photo to Text scan (Pro, or at least one credit). */
+    fun hasOcrCredit(): Boolean = _isPro.value || _ocrCredits.value > 0
 
     /**
      * Deduct one OCR credit. Returns true if permitted.
@@ -539,9 +599,10 @@ class BillingManager(
     }
 
     /**
-     * Reset Pro state (for testing sandbox).
+     * Reset Pro state (debug sandbox only).
      */
     fun resetToFreeTier() {
+        if (!BuildConfig.DEBUG) return
         _isPro.value = false
         _isAdFree.value = false
         _activePlan.value = "Free Tier"
@@ -549,8 +610,9 @@ class BillingManager(
             .putBoolean(KEY_IS_PRO, false)
             .putBoolean(KEY_IS_AD_FREE, false)
             .putString(KEY_ACTIVE_PLAN, "Free Tier")
+            .putBoolean(KEY_SANDBOX, false)
             .apply()
-        _billingStatusMessage.value = "Account reset to Free Tier for testing."
+        _billingStatusMessage.value = "[Debug sandbox] Account reset to Free Tier."
     }
 
     fun dismissMessage() {

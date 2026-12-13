@@ -152,7 +152,7 @@ fun AdMobBanner(
                     val adView = remember {
                         AdView(context).apply {
                             setAdSize(AdSize.BANNER)
-                            adUnitId = AdMobManager.TEST_BANNER_AD_UNIT_ID
+                            adUnitId = AdMobManager.bannerAdUnitId
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.WRAP_CONTENT

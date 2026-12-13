@@ -57,7 +57,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -228,7 +232,7 @@ fun PdfEditorScreen(
             onDismiss = { showSignatureDialog = false },
             onSignatureConfirmed = { signatureStrokes ->
                 if (signatureStrokes.isNotEmpty()) {
-                    viewModel.addSignature(signatureStrokes, Offset(0.3f, 0.7f))
+                    viewModel.addSignature(signatureStrokes, Offset(0.3f, 0.7f), canvasSize.width.toFloat())
                 }
                 showSignatureDialog = false
             }
@@ -378,7 +382,8 @@ fun PdfEditorScreen(
                                             if (livePoints.size >= 2) {
                                                 viewModel.addStroke(
                                                     livePoints.toList(),
-                                                    isHighlighter = (activeTool == EditorTool.HIGHLIGHTER)
+                                                    isHighlighter = (activeTool == EditorTool.HIGHLIGHTER),
+                                                    canvasWidthPx = canvasSize.width.toFloat()
                                                 )
                                             }
                                             livePoints.clear()
@@ -410,7 +415,7 @@ fun PdfEditorScreen(
                                                 alpha = if (ann.isHighlighter) 0.45f else 1.0f
                                             ),
                                             style = Stroke(
-                                                width = ann.strokeWidth,
+                                                width = ann.strokeWidth * w,
                                                 cap = StrokeCap.Round,
                                                 join = StrokeJoin.Round
                                             )
@@ -433,16 +438,17 @@ fun PdfEditorScreen(
                                             val startX = ann.position.x * w
                                             val startY = ann.position.y * h
                                             val path = Path().apply {
-                                                moveTo(startX + (stroke[0].x * ann.scale), startY + (stroke[0].y * ann.scale))
+                                                val k = ann.scale * w   // scale is relative to page width
+                                                moveTo(startX + (stroke[0].x * k), startY + (stroke[0].y * k))
                                                 for (i in 1 until stroke.size) {
-                                                    lineTo(startX + (stroke[i].x * ann.scale), startY + (stroke[i].y * ann.scale))
+                                                    lineTo(startX + (stroke[i].x * k), startY + (stroke[i].y * k))
                                                 }
                                             }
                                             drawPath(
                                                 path = path,
                                                 color = Color(ann.colorHex),
                                                 style = Stroke(
-                                                    width = 2.5f * ann.scale,
+                                                    width = 2.5f * ann.scale * w,
                                                     cap = StrokeCap.Round,
                                                     join = StrokeJoin.Round
                                                 )
@@ -484,10 +490,12 @@ fun PdfEditorScreen(
                             is PageAnnotation.Text -> {
                                 Box(
                                     modifier = Modifier
-                                        .padding(
-                                            start = (ann.position.x * canvasSize.width.coerceAtLeast(1)).dp / 2.7f,
-                                            top = (ann.position.y * canvasSize.height.coerceAtLeast(1)).dp / 2.7f
-                                        )
+                                        .offset {
+                                            IntOffset(
+                                                (ann.position.x * canvasSize.width).roundToInt(),
+                                                (ann.position.y * canvasSize.height).roundToInt()
+                                            )
+                                        }
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(Color.White.copy(alpha = 0.9f))
                                         .border(1.dp, Color(ann.colorHex), RoundedCornerShape(6.dp))
@@ -505,10 +513,16 @@ fun PdfEditorScreen(
                             is PageAnnotation.Stamp -> {
                                 Box(
                                     modifier = Modifier
-                                        .padding(
-                                            start = (ann.position.x * canvasSize.width.coerceAtLeast(1)).dp / 3f,
-                                            top = (ann.position.y * canvasSize.height.coerceAtLeast(1)).dp / 3f
-                                        )
+                                        .layout { measurable, constraints ->
+                                            // centred on its position, like the exported PDF
+                                            val p = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                                            layout(p.width, p.height) {
+                                                p.place(
+                                                    (ann.position.x * canvasSize.width).roundToInt() - p.width / 2,
+                                                    (ann.position.y * canvasSize.height).roundToInt() - p.height / 2
+                                                )
+                                            }
+                                        }
                                 ) {
                                     Tactile3DStamp(
                                         text = ann.label,

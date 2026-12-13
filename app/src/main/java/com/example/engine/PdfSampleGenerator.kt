@@ -25,6 +25,13 @@ object PdfSampleGenerator {
         val sample2File = File(sampleDir, "Master_Services_Contract.pdf")
         val sample3File = File(sampleDir, "Commercial_Invoice_INV-802.pdf")
 
+        // v2 replaced the invoice's bank details with neutral sample values: rebuild old copies
+        val marker = File(sampleDir, ".samples_v2")
+        if (!marker.exists()) {
+            sample3File.delete()
+            marker.createNewFile()
+        }
+
         if (!sample1File.exists()) {
             createFinancialReportPdf(sample1File)
         }
@@ -494,7 +501,7 @@ object PdfSampleGenerator {
         canvas.drawRoundRect(RectF(40f, 120f, 280f, 200f), 6f, 6f, strokePaint)
         canvas.drawText("BILLED FROM:", 55f, 140f, boldPaint)
         canvas.drawText("CloudMatrix Solutions Global", 55f, 156f, textPaint)
-        canvas.drawText("742 Evergreen Suite 400, Seattle WA", 55f, 172f, subPaint)
+        canvas.drawText("400 Sample Avenue, Suite 12, Seattle WA", 55f, 172f, subPaint)
         canvas.drawText("Tax ID / EIN: 82-4910283", 55f, 188f, subPaint)
 
         canvas.drawRoundRect(RectF(300f, 120f, 555f, 200f), 6f, 6f, cardPaint)
@@ -561,8 +568,8 @@ object PdfSampleGenerator {
 
         // Payment Info
         canvas.drawText("Payment Instructions (Direct Wire / ACH):", 40f, totalY + 120f, boldPaint)
-        canvas.drawText("Bank: Pacific Commercial Reserve Bank | Routing / ABA: 121000358", 40f, totalY + 138f, subPaint)
-        canvas.drawText("Beneficiary: CloudMatrix Global Inc. | Account #: 804-99120-44", 40f, totalY + 154f, subPaint)
+        canvas.drawText("Bank: Pacific Commercial Reserve Bank | Routing / ABA: 000000000 (sample)", 40f, totalY + 138f, subPaint)
+        canvas.drawText("Beneficiary: CloudMatrix Global Inc. | Account #: 000-00000-00 (sample)", 40f, totalY + 154f, subPaint)
         canvas.drawText("Thank you for choosing CloudMatrix Solutions!", 40f, totalY + 190f, boldPaint)
 
         document.finishPage(page)

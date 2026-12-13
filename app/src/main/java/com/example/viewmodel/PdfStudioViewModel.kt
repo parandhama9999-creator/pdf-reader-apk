@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.ui.geometry.Offset
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -66,12 +67,17 @@ enum class EditorTool {
 
 class PdfStudioViewModel(application: Application) : AndroidViewModel(application) {
 
-    // Current Theme (6 types)
-    private val _currentTheme = MutableStateFlow(ThemeType.CRIMSON_RUBY)
+    private val uiPrefs = application.getSharedPreferences("pdf_studio_ui_prefs", Context.MODE_PRIVATE)
+
+    // Current Theme (6 types), remembered between launches
+    private val _currentTheme = MutableStateFlow(
+        ThemeType.entries.firstOrNull { it.name == uiPrefs.getString("theme", null) } ?: ThemeType.CRIMSON_RUBY
+    )
     val currentTheme: StateFlow<ThemeType> = _currentTheme.asStateFlow()
 
     fun setTheme(theme: ThemeType) {
         _currentTheme.value = theme
+        uiPrefs.edit().putString("theme", theme.name).apply()
     }
 
     // Active Navigation Screen
@@ -141,38 +147,112 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         com.example.ads.AdMobManager.initialize(application)
         viewModelScope.launch {
-            val samples = PdfSampleGenerator.ensureSampleDocuments(application)
-            _documents.value = samples
+            loadDocuments(application)
             val photos = OcrEngine.ensureSamplePhotos(application)
             _samplePhotos.value = photos
         }
+    }
+
+    /**
+     * Sample PDFs plus every PDF the user imported or saved earlier (they live in filesDir), so
+     * the lists survive restarts. Merges into the current lists instead of replacing them.
+     */
+    private suspend fun loadDocuments(context: Context) {
+        val samples = withContext(Dispatchers.IO) { PdfSampleGenerator.ensureSampleDocuments(context) }
+        val saved = mutableListOf<PdfDocumentItem>()
+        for ((dirName, kind) in listOf("edited" to "Edited", "imported" to "Imported")) {
+            val files = withContext(Dispatchers.IO) {
+                File(context.filesDir, dirName).listFiles { f -> f.isFile && f.extension.equals("pdf", true) && !f.name.startsWith("imported_ocr_") }
+                    ?.toList().orEmpty()
+            }
+            for (f in files) {
+                val pages = PdfRendererEngine.getPageCount(f.absolutePath)
+                if (pages > 0) saved += fileDocument(f, pages, "$kind PDF ($pages pages)")
+            }
+        }
+        saved.sortByDescending { File(it.filePath).lastModified() }
+        _documents.value = (_documents.value + saved + samples).distinctBy { it.filePath }
+
+        val formats = listOf(
+            "converted_word" to ConversionFormat.WORD, "converted_excel" to ConversionFormat.EXCEL,
+            "exported_word" to ConversionFormat.WORD, "exported_pdf" to ConversionFormat.PDF_EXPORT,
+            "exported_text" to ConversionFormat.TEXT
+        )
+        val converted = withContext(Dispatchers.IO) {
+            formats.flatMap { (dirName, format) ->
+                File(context.filesDir, dirName).listFiles { f -> f.isFile && !f.name.endsWith(".csv") }?.map { f ->
+                    val fmt = if (f.extension.equals("md", true)) ConversionFormat.MARKDOWN else format
+                    val source = if (dirName.startsWith("converted_")) {
+                        _documents.value.firstOrNull { File(it.filePath).nameWithoutExtension == f.nameWithoutExtension }?.title
+                    } else null
+                    ConvertedFileItem(
+                        id = "file:" + f.absolutePath,
+                        sourcePdfTitle = source ?: f.nameWithoutExtension,
+                        fileName = f.name,
+                        filePath = f.absolutePath,
+                        format = fmt,
+                        createdTimestamp = f.lastModified(),
+                        fileSizeFormatted = "${(f.length() / 1024).coerceAtLeast(1)} KB",
+                        extraStat = "Saved file"
+                    )
+                }.orEmpty()
+            }.sortedByDescending { it.createdTimestamp }
+        }
+        _convertedFiles.value = (_convertedFiles.value + converted).distinctBy { it.filePath }
+    }
+
+    private fun fileDocument(f: File, pageCount: Int, summary: String) = PdfDocumentItem(
+        id = "file:" + f.absolutePath,
+        title = f.nameWithoutExtension,
+        filePath = f.absolutePath,
+        pageCount = pageCount,
+        fileSizeFormatted = "${(f.length() / 1024).coerceAtLeast(1)} KB",
+        lastModifiedDate = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date(f.lastModified())),
+        summary = summary
+    )
+
+    /** The name the picked file has in its source app (e.g. "Bank statement.pdf"), without .pdf. */
+    private fun displayBaseName(context: Context, uri: Uri): String {
+        val name = try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+        return (name ?: "Imported Document")
+            .replace(Regex("(?i)\\.pdf$"), "")
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim().take(80)
+            .ifBlank { "Imported Document" }
     }
 
     fun dismissAlert() {
         _statusAlert.value = null
     }
 
+    /** Called on every Activity (re)creation; the lists are loaded once by init and kept. */
     fun initApp(context: Context) {
-        if (!isAppInitialized) {
-            isAppInitialized = true
+        if (isAppInitialized) return
+        isAppInitialized = true
+    }
+
+    private fun switchDocument(doc: PdfDocumentItem) {
+        if (_activeDoc.value?.filePath != doc.filePath) {
+            _pageAnnotations.value = emptyMap()   // annotations belong to the previous document
         }
-        viewModelScope.launch {
-            val samples = PdfSampleGenerator.ensureSampleDocuments(context)
-            _documents.value = samples
-            val photos = OcrEngine.ensureSamplePhotos(context)
-            _samplePhotos.value = photos
-        }
+        _activeDoc.value = doc
     }
 
     fun openDocumentInReader(doc: PdfDocumentItem) {
-        _activeDoc.value = doc
+        switchDocument(doc)
         _currentPageIndex.value = 0
         _currentScreen.value = AppScreen.Reader(doc)
         loadCurrentPage()
     }
 
     fun openDocumentInEditor(doc: PdfDocumentItem) {
-        _activeDoc.value = doc
+        switchDocument(doc)
         _currentPageIndex.value = 0
         _currentScreen.value = AppScreen.Editor(doc)
         loadCurrentPage()
@@ -224,14 +304,16 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun addStroke(points: List<Offset>, isHighlighter: Boolean) {
+    /** Widths are stored relative to the page width so the saved PDF matches the screen. */
+    fun addStroke(points: List<Offset>, isHighlighter: Boolean, canvasWidthPx: Float) {
+        val wPx = canvasWidthPx.coerceAtLeast(1f)
         val pageIdx = _currentPageIndex.value
         val currentList = _pageAnnotations.value[pageIdx]?.toMutableList() ?: mutableListOf()
         val newStroke = PageAnnotation.Stroke(
             id = UUID.randomUUID().toString(),
             points = points,
             colorHex = _selectedColor.value,
-            strokeWidth = if (isHighlighter) 14f else _strokeWidth.value,
+            strokeWidth = (if (isHighlighter) 14f else _strokeWidth.value) / wPx,
             isHighlighter = isHighlighter
         )
         currentList.add(newStroke)
@@ -272,14 +354,14 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun addSignature(strokes: List<List<Offset>>, position: Offset) {
+    fun addSignature(strokes: List<List<Offset>>, position: Offset, canvasWidthPx: Float) {
         val pageIdx = _currentPageIndex.value
         val currentList = _pageAnnotations.value[pageIdx]?.toMutableList() ?: mutableListOf()
         val sig = PageAnnotation.Signature(
             id = UUID.randomUUID().toString(),
             strokes = strokes,
             position = position,
-            scale = 0.8f,
+            scale = 0.8f / canvasWidthPx.coerceAtLeast(1f),
             colorHex = _selectedColor.value
         )
         currentList.add(sig)
@@ -332,15 +414,7 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
             if (success) {
                 _statusAlert.value = "Edited PDF saved successfully (${outFile.length() / 1024} KB)!"
                 // Add to documents list
-                val newDocItem = PdfDocumentItem(
-                    id = UUID.randomUUID().toString(),
-                    title = outFile.nameWithoutExtension,
-                    filePath = outFile.absolutePath,
-                    pageCount = doc.pageCount,
-                    fileSizeFormatted = "${outFile.length() / 1024} KB",
-                    lastModifiedDate = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date()),
-                    summary = "Edited version of ${doc.title} with custom annotations"
-                )
+                val newDocItem = fileDocument(outFile, doc.pageCount, "Edited version of ${doc.title} with custom annotations")
                 _documents.value = listOf(newDocItem) + _documents.value
                 onComplete?.invoke(outFile)
             } else {
@@ -356,7 +430,10 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
             _conversionProgress.value = 0.2f
             delay(300)
 
-            val model = DocumentContentExtractor.extractWordModel(doc)
+            val model = DocumentContentExtractor.extractWordModel(doc) { progress, message ->
+                _conversionProgress.value = 0.2f + 0.4f * progress
+                _conversionMessage.value = message
+            }
 
             _conversionMessage.value = "Building Microsoft Word (.docx) OpenXML package..."
             _conversionProgress.value = 0.6f
@@ -411,7 +488,10 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
             _conversionProgress.value = 0.25f
             delay(300)
 
-            val table = DocumentContentExtractor.extractExcelTable(doc)
+            val table = DocumentContentExtractor.extractExcelTable(doc) { progress, message ->
+                _conversionProgress.value = 0.25f + 0.4f * progress
+                _conversionMessage.value = message
+            }
 
             _conversionMessage.value = "Compiling Microsoft Excel (.xlsx) spreadsheet..."
             _conversionProgress.value = 0.65f
@@ -458,8 +538,10 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val contentResolver = context.contentResolver
                 val importedDir = File(context.filesDir, "imported").apply { mkdirs() }
-                val fileName = "imported_${System.currentTimeMillis()}.pdf"
-                val targetFile = File(importedDir, fileName)
+                val baseName = displayBaseName(context, uri)
+                var targetFile = File(importedDir, "$baseName.pdf")
+                var n = 2
+                while (targetFile.exists()) targetFile = File(importedDir, "$baseName (${n++}).pdf")
 
                 withContext(Dispatchers.IO) {
                     contentResolver.openInputStream(uri)?.use { input ->
@@ -471,20 +553,13 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val pageCount = PdfRendererEngine.getPageCount(targetFile.absolutePath)
                 if (pageCount > 0) {
-                    val newDoc = PdfDocumentItem(
-                        id = UUID.randomUUID().toString(),
-                        title = "Imported Document",
-                        filePath = targetFile.absolutePath,
-                        pageCount = pageCount,
-                        fileSizeFormatted = "${targetFile.length() / 1024} KB",
-                        lastModifiedDate = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date()),
-                        summary = "User imported PDF document ($pageCount pages)"
-                    )
+                    val newDoc = fileDocument(targetFile, pageCount, "Imported PDF ($pageCount pages)")
                     _documents.value = listOf(newDoc) + _documents.value
                     _statusAlert.value = "Imported PDF successfully ($pageCount pages)!"
                     openDocumentInReader(newDoc)
                 } else {
-                    _statusAlert.value = "Could not parse imported PDF document"
+                    targetFile.delete()
+                    _statusAlert.value = "Could not open this PDF (it may be damaged or password-protected)"
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -525,11 +600,12 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
             _conversionProgress.value = 1.0f
             _isConverting.value = false
 
-            val finalText = if (extracted.isNotBlank()) {
-                extracted
-            } else {
-                "Aurora Retail & Cafe\n100 Innovation Parkway, Cambridge MA\nOrder #884920\nOct 14, 2026\nSubtotal: $35.50\nTax: $2.22\nTotal: $37.72\nPaid via Visa *4921"
+            if (extracted.isBlank()) {
+                _statusAlert.value = "No text found in $sourceTitle. Try a sharper, well-lit photo (no credit used)."
+                return@launch
             }
+            billingManager.useOcrCredit()   // one credit per successful scan (Pro: unlimited)
+            val finalText = extracted
 
             val words = finalText.trim().split(Regex("\\s+")).size
             _statusAlert.value = "Recognized $words words from $sourceTitle!"
@@ -578,6 +654,7 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 val contentResolver = context.contentResolver
                 val importedDir = File(context.filesDir, "imported").apply { mkdirs() }
                 val targetFile = File(importedDir, "imported_ocr_${System.currentTimeMillis()}.pdf")
+                val baseName = displayBaseName(context, uri)
 
                 withContext(Dispatchers.IO) {
                     contentResolver.openInputStream(uri)?.use { input ->
@@ -593,16 +670,18 @@ class PdfStudioViewModel(application: Application) : AndroidViewModel(applicatio
                         _conversionProgress.value = progress
                         _conversionMessage.value = message
                     }
+                    targetFile.delete()   // temporary copy used only for text extraction
                     _isConverting.value = false
                     _statusAlert.value = "Extracted text from $pageCount pages!"
                     _currentScreen.value = AppScreen.TextResultViewer(
-                        title = "Imported Document Text",
+                        title = "$baseName Text",
                         initialText = extracted,
-                        sourcePdfTitle = targetFile.nameWithoutExtension
+                        sourcePdfTitle = baseName
                     )
                 } else {
+                    targetFile.delete()
                     _isConverting.value = false
-                    _statusAlert.value = "Could not parse imported PDF"
+                    _statusAlert.value = "Could not open this PDF (it may be damaged or password-protected)"
                 }
             } catch (e: Exception) {
                 e.printStackTrace()

@@ -150,7 +150,7 @@ object PdfRendererEngine {
                 if (ann.points.size < 2) return
                 val paint = Paint().apply {
                     color = ann.colorHex.toInt()
-                    strokeWidth = ann.strokeWidth
+                    strokeWidth = ann.strokeWidth * pageWidth   // stored relative to page width
                     style = Paint.Style.STROKE
                     strokeJoin = Paint.Join.ROUND
                     strokeCap = Paint.Cap.ROUND
@@ -176,10 +176,11 @@ object PdfRendererEngine {
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                     isAntiAlias = true
                 }
+                // position is the top-left of the text, as in the editor preview
                 canvas.drawText(
                     ann.content,
                     ann.position.x * pageWidth,
-                    ann.position.y * pageHeight,
+                    ann.position.y * pageHeight - paint.ascent(),
                     paint
                 )
             }
@@ -236,7 +237,7 @@ object PdfRendererEngine {
                 val startY = ann.position.y * pageHeight
                 val paint = Paint().apply {
                     color = ann.colorHex.toInt()
-                    strokeWidth = 2.5f * ann.scale
+                    strokeWidth = 2.5f * ann.scale * pageWidth
                     style = Paint.Style.STROKE
                     strokeJoin = Paint.Join.ROUND
                     strokeCap = Paint.Cap.ROUND
@@ -247,10 +248,11 @@ object PdfRendererEngine {
                     if (stroke.size < 2) continue
                     val path = Path()
                     val first = stroke[0]
-                    path.moveTo(startX + (first.x * ann.scale), startY + (first.y * ann.scale))
+                    val k = ann.scale * pageWidth   // scale is relative to page width
+                    path.moveTo(startX + (first.x * k), startY + (first.y * k))
                     for (i in 1 until stroke.size) {
                         val pt = stroke[i]
-                        path.lineTo(startX + (pt.x * ann.scale), startY + (pt.y * ann.scale))
+                        path.lineTo(startX + (pt.x * k), startY + (pt.y * k))
                     }
                     canvas.drawPath(path, paint)
                 }

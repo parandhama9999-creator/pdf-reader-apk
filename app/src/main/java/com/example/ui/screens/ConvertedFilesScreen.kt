@@ -226,15 +226,21 @@ fun ConvertedFilesScreen(
                         onOpen = {
                             when (item.format) {
                                 ConversionFormat.WORD -> {
-                                    val doc = documents.firstOrNull { it.title == item.sourcePdfTitle } ?: documents.firstOrNull()
+                                    // Preview from the source PDF; without it, hand the saved file to another app
+                                    val doc = documents.firstOrNull { it.title == item.sourcePdfTitle }
                                     if (doc != null) {
                                         viewModel.navigateTo(AppScreen.WordViewer(doc, item))
+                                    } else {
+                                        viewModel.shareFile(context, File(item.filePath), item.format.mimeType)
                                     }
                                 }
                                 ConversionFormat.EXCEL, ConversionFormat.CSV -> {
-                                    val doc = documents.firstOrNull { it.title == item.sourcePdfTitle } ?: documents.firstOrNull()
+                                    // Preview from the source PDF; without it, hand the saved file to another app
+                                    val doc = documents.firstOrNull { it.title == item.sourcePdfTitle }
                                     if (doc != null) {
                                         viewModel.navigateTo(AppScreen.ExcelViewer(doc, item))
+                                    } else {
+                                        viewModel.shareFile(context, File(item.filePath), item.format.mimeType)
                                     }
                                 }
                                 ConversionFormat.TEXT, ConversionFormat.MARKDOWN -> {

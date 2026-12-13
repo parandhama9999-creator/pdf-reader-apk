@@ -32,6 +32,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,8 +69,9 @@ fun ExcelViewerScreen(
     val context = LocalContext.current
     val colors = AppTheme.colors
 
-    val excelTable = remember(doc) {
-        DocumentContentExtractor.extractExcelTable(doc)
+    // Sample PDFs are instant; user PDFs show a placeholder until their text has been read
+    val excelTable by produceState(DocumentContentExtractor.loadingExcelTable(doc), doc) {
+        value = DocumentContentExtractor.extractExcelTable(doc)
     }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -370,7 +372,7 @@ fun ExcelViewerScreen(
                                                 Text("Σ", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF065F46))
                                             }
 
-                                            excelTable.summaryValues.forEach { sumVal ->
+                                            excelTable.summaryValues.orEmpty().forEach { sumVal ->
                                                 Box(
                                                     modifier = Modifier
                                                         .width(150.dp)
